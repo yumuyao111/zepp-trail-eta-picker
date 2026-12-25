@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>导入 GPX 轨迹</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #020617;
+      --card: #0f172a;
+      --sub: #0b1220;
+      --border: #1e293b;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --green: #22c55e;
+      --red: #f87171;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px 18px;
+      text-align: center;
+    }
+    h1 { font-size: 20px; margin: 0 0 6px; font-weight: 700; }
+    .subtitle { color: var(--muted); font-size: 13px; margin: 0 0 20px; }
+    .dropzone {
+      display: block;
+      border: 2px dashed #334155;
+      border-radius: 14px;
+      padding: 28px 16px;
+      background: var(--sub);
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .dropzone:hover, .dropzone.drag {
+      border-color: var(--green);
+      background: rgba(34, 197, 94, 0.1);
+    }
+    .dropzone strong {
+      display: block;
+      font-size: 16px;
+      color: #f8fafc;
+      margin-bottom: 4px;
+    }
+    .dropzone span { font-size: 12px; color: var(--muted); }
+    input[type="file"] { display: none; }
+    .status {
+      margin-top: 14px;
+      font-size: 13px;
+      color: #4ade80;
+      display: none;
+    }
+    .error {
+      margin-top: 14px;
+      font-size: 13px;
+      color: var(--red);
+      display: none;
+    }
+    .btn-primary {
+      display: none;
+      width: 100%;
+      margin-top: 14px;
+      background: var(--green);
+      color: #052e16;
+      border: none;
+      border-radius: 999px;
+      padding: 13px 20px;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .summary {
+      display: none;
+      margin-top: 14px;
+      background: var(--sub);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      text-align: left;
+      font-size: 12px;
+      color: #cbd5e1;
+    }
+    .summary strong { display: block; color: #f8fafc; font-size: 14px; margin-bottom: 4px; }
+    details.debug {
+      display: none;
+      margin-top: 12px;
+      text-align: left;
+      background: var(--sub);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 12px;
+    }
+    details.debug summary { font-size: 12px; color: var(--muted); cursor: pointer; }
+    textarea {
+      width: 100%;
+      height: 82px;
+      margin-top: 8px;
+      background: #020617;
+      border: 1px solid #334155;
+      color: #cbd5e1;
+      border-radius: 8px;
+      padding: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      word-break: break-all;
+    }
+    .btn-copy {
+      margin-top: 6px;
+      background: #1e293b;
+      color: #e2e8f0;
+      border: none;
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>导入 GPX 轨迹</h1>
+    <p class="subtitle">纯本地解析，不上传任何文件；选完自动返回 Zepp 设置页</p>
+
+    <label class="dropzone" id="dropzone" for="fileInput">
+      <strong>📂 点击选择 .gpx 文件</strong>
+      <span id="fileHint">CP 分段与配速策略请回到 Zepp 设置页查看与编辑</span>
+    </label>
+    <input type="file" id="fileInput" accept=".gpx,application/gpx+xml,text/xml" />
+
+    <div class="status" id="statusBox"></div>
+    <div class="error" id="errorBox"></div>
+    <button class="btn-primary" id="returnBtn" type="button">手动返回 Zepp</button>
+
+    <div class="summary" id="summaryBox"></div>
+    <details class="debug" id="debugPanel">
+      <summary>调试轨迹码（独立打开模式）</summary>
+      <textarea id="codeOut" readonly></textarea>
+      <button class="btn-copy" id="copyBtn" type="button">复制轨迹码</button>
+    </details>
+  </div>
+
+  <script>
+    (function () {
+      const EARTH_RADIUS_M = 6371000
+      const DEG_TO_RAD = Math.PI / 180
+      const HYSTERESIS_M = 3.0
+      const MAX_WAYPOINT_TRACK_DIST_M = 500
+      const START_FINISH_MARGIN_M = 150
+      const CP_DEDUP_DIST_M = 100
+      const MAX_B64_LEN = 3400
+      const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+
+      const params = new URLSearchParams(window.location.search)
+      const redirectUri = params.get('redirect_uri') || ''
+      const oauthState = params.get('state') || ''
+
+      function encodeBase64UrlUtf8(str) {
+        const input = String(str || '')
+        const bytes = []
+        for (let i = 0; i < input.length; i++) {
+          let code = input.charCodeAt(i)
+          if (code >= 0xd800 && code <= 0xdbff && i + 1 < input.length) {
+            const next = input.charCodeAt(i + 1)
+            if (next >= 0xdc00 && next <= 0xdfff) {
+              code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00)
+              i++
+            }
+          }
+          if (code < 0x80) bytes.push(code)
+          else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f))
+          else if (code < 0x10000) bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f))
+          else bytes.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f))
+        }
+        let out = ''
+        for (let i = 0; i < bytes.length; i += 3) {
+          const b0 = bytes[i], b1 = i + 1 < bytes.length ? bytes[i + 1] : -1, b2 = i + 2 < bytes.length ? bytes[i + 2] : -1
+          const n = (b0 << 16) | ((b1 >= 0 ? b1 : 0) << 8) | (b2 >= 0 ? b2 : 0)
+          out += B64_CHARS[(n >> 18) & 0x3f] + B64_CHARS[(n >> 12) & 0x3f]
+          if (b1 >= 0) out += B64_CHARS[(n >> 6) & 0x3f]
+          if (b2 >= 0) out += B64_CHARS[n & 0x3f]
+        }
+        return out
+      }
+
+      function stripCdataAndUnescape(str) {
+        if (typeof str !== 'string') return ''
+        return str
+          .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+          .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+          .replace(/&#(\d+);/g, function (_, c) { return String.fromCharCode(Number(c)) })
+          .replace(/&#x([0-9a-fA-F]+);/g, function (_, h) { return String.fromCharCode(parseInt(h, 16)) })
+          .replace(/&amp;/g, '&').trim()
+      }
+
+      function haversineMeters(lat1, lon1, lat2, lon2) {
+        const p1 = lat1 * DEG_TO_RAD, p2 = lat2 * DEG_TO_RAD
+        const dp = (lat2 - lat1) * DEG_TO_RAD, dl = (lon2 - lon1) * DEG_TO_RAD
+        const a = Math.sin(dp * 0.5) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl * 0.5) ** 2
+        return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(a)))
+      }
+
+      function extractAttrNumber(attrs, name) {
+        const m = (attrs || '').match(new RegExp('\\b' + name + '\\s*=\\s*["\']([^"\']+)["\']', 'i'))
+        if (!m) return null
+        const n = Number(m[1])
+        return Number.isFinite(n) ? n : null
+      }
+
+      function extractTagText(body, tagName) {
+        const m = (body || '').match(new RegExp('<' + tagName + '\\b[^>]*>([\\s\\S]*?)<\\/' + tagName + '>', 'i'))
+        return m ? stripCdataAndUnescape(m[1]) : ''
+      }
+
+      function extractRouteName(xml, fallbackName) {
+        const trk = xml.match(/<trk\b[^>]*>([\s\S]*?)<\/trk>/i)
+        if (trk) {
+          const n = extractTagText(trk[1].replace(/<trkseg\b[\s\S]*?<\/trkseg>/gi, ''), 'name')
+          if (n) return n.slice(0, 32)
+        }
+        const meta = xml.match(/<metadata\b[^>]*>([\s\S]*?)<\/metadata>/i)
+        if (meta) {
+          const n = extractTagText(meta[1].replace(/<author\b[\s\S]*?<\/author>/gi, ''), 'name')
+          if (n) return n.slice(0, 32)
+        }
+        const extRe = /<extensions\b[^>]*>([\s\S]*?)<\/extensions>/gi
+        let em
+        while ((em = extRe.exec(xml)) !== null) {
+          const n = extractTagText(em[1], 'name')
+          if (n) return n.slice(0, 32)
+        }
+        return (fallbackName || '未命名轨迹').trim().slice(0, 32)
+      }
+
+      function extractPoints(xml, tagName) {
+        const pts = []
+        const re = new RegExp('<' + tagName + '\\b([^>]*?)(?:\\/>|>([\\s\\S]*?)<\\/' + tagName + '>)', 'gi')
+        let m
+        while ((m = re.exec(xml)) !== null) {
+          const lat = extractAttrNumber(m[1], 'lat'), lon = extractAttrNumber(m[1], 'lon')
+          if (lat === null || lon === null) continue
+          const eleStr = extractTagText(m[2] || '', 'ele')
+          const ele = eleStr !== '' ? Number(eleStr) : NaN
+          pts.push({ lat, lon, ele: Number.isFinite(ele) ? ele : null })
+        }
+        return pts
+      }
+
+      function cleanCpName(rawName) {
+        let name = String(rawName || '').trim()
+        if (name.length > 16) name = name.replace(/\s*[-–—]\s*\d+(?:\.\d+)?\s*(?:公里|km)\s*$/i, '').trim()
+        return name.slice(0, 16)
+      }
+
+      function isStartOrFinishName(name) {
+        return /^(起终点|起点|终点|start|finish)/i.test(String(name || '').trim())
+      }
+
+      function parseGpxXml(xmlString, fallbackName, maxPoints) {
+        if (!xmlString || !xmlString.trim()) throw new Error('GPX 内容为空')
+        const routeName = extractRouteName(xmlString, fallbackName)
+        let rawPts = extractPoints(xmlString, 'trkpt')
+        if (rawPts.length < 2) rawPts = extractPoints(xmlString, 'rtept')
+        if (rawPts.length < 2) throw new Error('未找到足够的轨迹点（trkpt/rtept）')
+
+        let firstEle = 0
+        for (const pt of rawPts) { if (pt.ele !== null) { firstEle = pt.ele; break } }
+        let lastEle = firstEle
+        for (const pt of rawPts) { if (pt.ele === null) pt.ele = lastEle; else lastEle = pt.ele }
+
+        const cumPts = new Array(rawPts.length)
+        let totalDistM = 0, totalUpM = 0, totalDownM = 0
+        let lastRef = rawPts[0].ele, minEle = rawPts[0].ele, maxEle = rawPts[0].ele
+        cumPts[0] = { lat: rawPts[0].lat, lon: rawPts[0].lon, distM: 0, eleM: rawPts[0].ele, cumUpM: 0, cumDownM: 0 }
+
+        for (let i = 1; i < rawPts.length; i++) {
+          const p = rawPts[i - 1], c = rawPts[i]
+          totalDistM += haversineMeters(p.lat, p.lon, c.lat, c.lon)
+          if (c.ele < minEle) minEle = c.ele
+          if (c.ele > maxEle) maxEle = c.ele
+          if (c.ele - lastRef >= HYSTERESIS_M) { totalUpM += c.ele - lastRef; lastRef = c.ele }
+          else if (lastRef - c.ele >= HYSTERESIS_M) { totalDownM += lastRef - c.ele; lastRef = c.ele }
+          cumPts[i] = { lat: c.lat, lon: c.lon, distM: totalDistM, eleM: c.ele, cumUpM: totalUpM, cumDownM: totalDownM }
+        }
+        if (totalDistM <= 0) throw new Error('轨迹总距离为 0')
+
+        const useExactPts = cumPts.length <= maxPoints
+        const sampleCount = useExactPts ? cumPts.length : maxPoints
+        const points = [], g = []
+        let prevLatE5 = 0, prevLonE5 = 0, srcIdx = 0
+
+        for (let i = 0; i < sampleCount; i++) {
+          let distM, eleM, upM, downM, lat, lon
+          if (useExactPts) {
+            const pe = cumPts[i]
+            distM = pe.distM; eleM = pe.eleM; upM = pe.cumUpM; downM = pe.cumDownM; lat = pe.lat; lon = pe.lon
+          } else if (i === 0) {
+            const p0 = cumPts[0]
+            distM = 0; eleM = p0.eleM; upM = 0; downM = 0; lat = p0.lat; lon = p0.lon
+          } else if (i === sampleCount - 1) {
+            const pl = cumPts[cumPts.length - 1]
+            distM = totalDistM; eleM = pl.eleM; upM = totalUpM; downM = totalDownM; lat = pl.lat; lon = pl.lon
+          } else {
+            const td = (i / (sampleCount - 1)) * totalDistM
+            while (srcIdx < cumPts.length - 2 && cumPts[srcIdx + 1].distM < td) srcIdx++
+            const a = cumPts[srcIdx], b = cumPts[srcIdx + 1]
+            const t = b.distM > a.distM ? (td - a.distM) / (b.distM - a.distM) : 0
+            distM = td; eleM = a.eleM + (b.eleM - a.eleM) * t
+            upM = a.cumUpM + (b.cumUpM - a.cumUpM) * t; downM = a.cumDownM + (b.cumDownM - a.cumDownM) * t
+            lat = a.lat + (b.lat - a.lat) * t; lon = a.lon + (b.lon - a.lon) * t
+          }
+          points.push([Math.round(distM), Math.round(eleM), Math.round(upM), Math.round(downM)])
+          const latE5 = Math.round(lat * 1e5), lonE5 = Math.round(lon * 1e5)
+          if (i === 0) g.push(latE5, lonE5)
+          else g.push(latE5 - prevLatE5, lonE5 - prevLonE5)
+          prevLatE5 = latE5; prevLonE5 = lonE5
+        }
+
+        const cpsRaw = []
+        const wptRe = /<wpt\b([^>]*?)(?:\/>|>([\s\S]*?)<\/wpt>)/gi
+        let wm
+        while ((wm = wptRe.exec(xmlString)) !== null) {
+          const lat = extractAttrNumber(wm[1], 'lat'), lon = extractAttrNumber(wm[1], 'lon')
+          const rawName = extractTagText(wm[2] || '', 'name')
+          if (lat === null || lon === null || !rawName || isStartOrFinishName(rawName)) continue
+          let bestIdx = -1, bestDist = Infinity
+          for (let j = 0; j < cumPts.length; j++) {
+            const d = haversineMeters(lat, lon, cumPts[j].lat, cumPts[j].lon)
+            if (d < bestDist) { bestDist = d; bestIdx = j }
+          }
+          if (bestIdx === -1 || bestDist > MAX_WAYPOINT_TRACK_DIST_M) continue
+          const m = cumPts[bestIdx]
+          if (m.distM < START_FINISH_MARGIN_M || m.distM > totalDistM - START_FINISH_MARGIN_M) continue
+          const name = cleanCpName(rawName)
+          if (name) cpsRaw.push({ n: name, d: Math.round(m.distM), u: Math.round(m.cumUpM), dn: Math.round(m.cumDownM) })
+        }
+        cpsRaw.sort((a, b) => a.d - b.d)
+        const cps = []
+        for (const cp of cpsRaw) {
+          if (cps.length > 0 && cp.d - cps[cps.length - 1].d < CP_DEDUP_DIST_M) continue
+          cps.push(cp)
+        }
+        return { v: 2, n: routeName, d: Math.round(totalDistM), u: Math.round(totalUpM), dn: Math.round(totalDownM), minE: Math.round(minEle), maxE: Math.round(maxEle), p: points, g, c: cps }
+      }
+
+      const dropzone = document.getElementById('dropzone')
+      const fileHint = document.getElementById('fileHint')
+      const fileInput = document.getElementById('fileInput')
+      const statusBox = document.getElementById('statusBox')
+      const errorBox = document.getElementById('errorBox')
+      const returnBtn = document.getElementById('returnBtn')
+      const summaryBox = document.getElementById('summaryBox')
+      const debugPanel = document.getElementById('debugPanel')
+      const codeOut = document.getElementById('codeOut')
+      const copyBtn = document.getElementById('copyBtn')
+
+      let callbackUrl = ''
+
+      function showError(msg) {
+        statusBox.style.display = 'none'
+        returnBtn.style.display = 'none'
+        errorBox.textContent = msg
+        errorBox.style.display = 'block'
+      }
+
+      function buildEncodedProfile(xml, fallbackName) {
+        const candidates = [80, 64, 52, 42, 34, 28, 22]
+        let profile = null
+        let b64 = ''
+        for (const maxPts of candidates) {
+          profile = parseGpxXml(xml, fallbackName, maxPts)
+          b64 = encodeBase64UrlUtf8(JSON.stringify(profile))
+          if (b64.length <= MAX_B64_LEN) break
+        }
+        return { profile, b64 }
+      }
+
+      function handleFile(file) {
+        if (!file) return
+        errorBox.style.display = 'none'
+        const fallbackName = file.name.replace(/\.gpx$/i, '')
+        fileHint.textContent = '正在解析：' + file.name
+        const reader = new FileReader()
+        reader.onload = function () {
+          try {
+            const { profile, b64 } = buildEncodedProfile(String(reader.result || ''), fallbackName)
+            fileHint.textContent = '已选择：' + file.name
+            summaryBox.innerHTML =
+              '<strong>' + profile.n.replace(/</g, '&lt;') + '</strong>' +
+              '距离 ' + (profile.d / 1000).toFixed(2) + ' km · ' +
+              '↑' + profile.u + ' m · ↓' + profile.dn + ' m · ' +
+              '海拔 ' + profile.minE + '~' + profile.maxE + ' m · ' +
+              'CP ' + profile.c.length + ' 个（' + b64.length + ' 字节）'
+            summaryBox.style.display = 'block'
+
+            if (redirectUri) {
+              const sep = redirectUri.includes('?') ? '&' : '?'
+              callbackUrl = redirectUri + sep + 'code=' + encodeURIComponent(b64) + '&state=' + encodeURIComponent(oauthState)
+              statusBox.textContent = '解析成功，正在自动返回 Zepp 设置页…'
+              statusBox.style.display = 'block'
+              returnBtn.style.display = 'block'
+              window.location.href = callbackUrl
+            } else {
+              statusBox.textContent = '解析成功（当前为独立预览模式）'
+              statusBox.style.display = 'block'
+              codeOut.value = b64
+              debugPanel.style.display = 'block'
+            }
+          } catch (err) {
+            showError('解析失败：' + (err && err.message ? err.message : String(err)))
+          }
+        }
+        reader.onerror = function () {
+          showError('读取文件失败，请重试。')
+        }
+        reader.readAsText(file, 'utf-8')
+      }
+
+      returnBtn.addEventListener('click', function () {
+        if (callbackUrl) window.location.href = callbackUrl
+      })
+
+      copyBtn.addEventListener('click', async function () {
+        try {
+          await navigator.clipboard.writeText(codeOut.value)
+          copyBtn.textContent = '已复制'
+        } catch (_) {
+          codeOut.select()
+          document.execCommand('copy')
+          copyBtn.textContent = '已复制'
+        }
+      })
+
+      fileInput.addEventListener('change', function (e) {
+        handleFile(e.target.files && e.target.files[0])
+      })
+      dropzone.addEventListener('dragover', function (e) {
+        e.preventDefault()
+        dropzone.classList.add('drag')
+      })
+      dropzone.addEventListener('dragleave', function () {
+        dropzone.classList.remove('drag')
+      })
+      dropzone.addEventListener('drop', function (e) {
+        e.preventDefault()
+        dropzone.classList.remove('drag')
+        handleFile(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0])
+      })
+    })()
+  </script>
+</body>
+</html>
